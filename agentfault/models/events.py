@@ -97,7 +97,7 @@ class RunContext(BaseModel):
 
     run_id: str
     scenario_id: str
-    agent_mode: Literal["demo", "gemini"] = "demo"
+    agent_mode: Literal["demo", "gemini", "gcp_vertex"] = "demo"
     model_id: str = "deterministic-v1"
     max_turns: int = 8
     max_tool_calls: int = 12

@@ -54,7 +54,7 @@ class TestRun(BaseModel):
     run_id: str = Field(default_factory=new_uuid)
     scenario_id: str
     scenario_version: int = 1
-    agent_mode: Literal["demo", "gemini"] = "demo"
+    agent_mode: Literal["demo", "gemini", "gcp_vertex"] = "demo"
     model_id: str = "deterministic-v1"
     started_at: str = Field(default_factory=utc_now_iso)
     ended_at: str | None = None

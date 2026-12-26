@@ -139,13 +139,21 @@ elif page == "Test Lab":
 
     col1, col2 = st.columns(2)
     with col1:
+        mode_labels = {
+            "demo": "demo (Deterministic Offline)",
+            "gemini": "gemini (Live Gemini API)",
+            "gcp_vertex": "gcp_vertex (Staging Vertex AI Agent Engine)",
+        }
+        mode_options = ["demo", "gemini", "gcp_vertex"]
         mode_choice = st.radio(
             "Agent Mode",
-            ["demo", "gemini"],
+            mode_options,
             index=0 if settings.agent_mode == "demo" else 1,
-            help="Demo uses a deterministic scripted agent. Gemini uses live function calling (requires GEMINI_API_KEY).",
+            format_func=lambda m: mode_labels[m],
+            help="Demo uses a deterministic scripted agent. Gemini uses live function calling. GCP Vertex imports a staging Vertex AI Agent Engine for input-side testing.",
         )
         selected_gemini_model = None
+        gcp_config = None
         if mode_choice == "gemini":
             default_models = ["gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-3.8-flash"]
             if settings.gemini_model not in default_models:
@@ -157,6 +165,20 @@ elif page == "Test Lab":
             )
             if not settings.gemini_configured:
                 st.warning("GEMINI_API_KEY is not set. Gemini runs will fail honestly unless configured in .env.")
+        elif mode_choice == "gcp_vertex":
+            st.warning(
+                "**Non-production / staging only.** Connect only to a synthetic staging Vertex AI Agent Engine "
+                "you are authorized to test. Supports input-side adversarial testing; tool-level fault injection "
+                "requires a staging Fault Proxy (Phase 2 roadmap)."
+            )
+            gcp_project = st.text_input("GCP Project ID", placeholder="my-staging-project")
+            gcp_location = st.text_input("Location", value="us-central1")
+            gcp_engine_id = st.text_input("Reasoning Engine ID", placeholder="1234567890123456789")
+            gcp_config = {
+                "project_id": gcp_project,
+                "location": gcp_location,
+                "reasoning_engine_id": gcp_engine_id,
+            }
 
     with col2:
         scenario_options = {f"{s.scenario_id} — {s.name} ({s.category})": s for s in scenarios}
@@ -174,6 +196,7 @@ elif page == "Test Lab":
                     selected_scenario,
                     agent_mode=mode_choice,
                     model_override=selected_gemini_model,
+                    gcp_config=gcp_config,
                 )
                 bb_ref = None
                 if persist_irys:
@@ -196,6 +219,7 @@ elif page == "Test Lab":
                     sc,
                     agent_mode=mode_choice,
                     model_override=selected_gemini_model,
+                    gcp_config=gcp_config,
                 )
                 bb_id = "-"
                 if persist_irys:

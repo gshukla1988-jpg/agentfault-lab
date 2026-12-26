@@ -61,6 +61,38 @@ See `.env.example` for all configuration options:
 - `IRYS_BLACKBOARD_ENABLED`: `false` (default) or `true`
 - `IRYS_BLACKBOARD_MODE`: `local` (default) or `mcp`
 
+## Test Suite
+
+Run all unit and integration tests locally:
+
+```powershell
+.venv\Scripts\python.exe -m pytest -v
+```
+
+Coverage includes:
+- All 9 procurement chaos & adversarial scenarios (`AF-001`–`AF-009`) end-to-end in deterministic demo mode.
+- Secret redaction and SHA-256 hash-chain tamper detection.
+- Local Blackboard fallback and full Run Evidence Manifest linkage.
+- Offline unit tests for the Google Cloud Vertex AI Agent Engine adapter (missing config handling and mocked input-side adversarial execution).
+
+## Deployment (Streamlit Community Cloud)
+
+1. Push this repository to a public GitHub repo.
+2. Open [share.streamlit.io](https://share.streamlit.io) and create a new app pointing to `app.py` on branch `main`.
+3. Leave `AGENTFAULT_AGENT_MODE=demo` so visitors can run seeded scenarios without entering API keys.
+4. *(Optional)* Add `GEMINI_API_KEY` under Streamlit Cloud **Secrets** to enable live Gemini runs.
+
+*(Note: Streamlit Community Cloud uses an ephemeral filesystem; demo data resets on container restart.)*
+
+## Roadmap
+
+- **Phase 1 — Implemented MVP:** Isolated Procurement Sandbox, `demo` & live `gemini` (`google-genai`) adapters, 9 built-in scenarios (`AF-001`–`AF-009`), SHA-256 hash-chained SQLite event store, local IRYS Blackboard state with JSON Workbench bundle export, and 7-view Streamlit dashboard.
+- **Phase 2 — Google Cloud Native (Non-Production / Staging):**
+  - Import and run input-side adversarial tests against staging Google Cloud **Vertex AI Agent Engine** (`reasoningEngines`) deployments via `VertexAgentEngineAdapter` *(initial adapter included)*.
+  - Local **Google ADK** tool-binding adapter for pre-deployment evaluation against the AgentFault sandbox.
+  - Staging **Fault-Injecting Tool Proxy / MCP Server** so deployed GCP agents can receive tool-level chaos (`429`, `commit-then-timeout`, malformed JSON).
+- **Phase 3 — Multi-Platform Adapters:** Reuse the `AgentAdapter` + Fault Proxy contract to support **AWS Bedrock Agents**, **Azure AI Foundry**, **LangGraph**, **CrewAI**, and **OpenAI Agents**.
+
 ## License
 
 MIT License — see [LICENSE](LICENSE).

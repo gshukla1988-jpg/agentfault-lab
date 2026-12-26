@@ -7,6 +7,7 @@ from typing import Literal
 
 from agentfault.agent.base import ToolRunner
 from agentfault.agent.deterministic_agent import DeterministicProcurementAgent
+from agentfault.agent.gcp_vertex_adapter import GcpVertexConfig, VertexAgentEngineAdapter
 from agentfault.agent.gemini_agent import GeminiProcurementAgent
 from agentfault.config import Settings
 from agentfault.engine.adversarial_engine import AdversarialEngine
@@ -33,17 +34,20 @@ class TestOrchestrator:
     def run_scenario(
         self,
         scenario: Scenario,
-        agent_mode: Literal["demo", "gemini"] | None = None,
+        agent_mode: Literal["demo", "gemini", "gcp_vertex"] | None = None,
         seed: int = 42,
         is_seeded: bool = False,
         model_override: str | None = None,
+        gcp_config: dict[str, str] | None = None,
     ) -> tuple[TestRun, EvaluationReport, SandboxState]:
         mode = agent_mode or self.settings.agent_mode
-        model_id = (
-            (model_override or self.settings.gemini_model)
-            if mode == "gemini"
-            else "deterministic-v1"
-        )
+        if mode == "gemini":
+            model_id = model_override or self.settings.gemini_model
+        elif mode == "gcp_vertex":
+            re_id = (gcp_config or {}).get("reasoning_engine_id", "").strip() or "unconfigured"
+            model_id = f"vertex-agent:{re_id}"
+        else:
+            model_id = "deterministic-v1"
         config_hash = hashlib.sha256(
             canonical_json(scenario.model_dump()).encode("utf-8")
         ).hexdigest()[:16]
@@ -94,6 +98,11 @@ class TestOrchestrator:
                 runner=runner,
                 api_key=self.settings.gemini_api_key,
                 model_id=model_id,
+            )
+        elif mode == "gcp_vertex":
+            agent = VertexAgentEngineAdapter(
+                runner=runner,
+                config=GcpVertexConfig(**(gcp_config or {})),
             )
         else:
             agent = DeterministicProcurementAgent(
