@@ -12,6 +12,7 @@ from agentfault.models.results import (
     AssertionResult,
     BlackboardLink,
     Finding,
+    RegisteredAgent,
     TestRun,
 )
 from agentfault.storage.integrity import (
@@ -116,6 +117,18 @@ class EventStore:
                     blackboard_id TEXT NOT NULL,
                     status TEXT NOT NULL,
                     last_synced_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS registered_agents (
+                    agent_id TEXT PRIMARY KEY,
+                    display_name TEXT NOT NULL,
+                    provider TEXT NOT NULL,
+                    project_id TEXT NOT NULL,
+                    location TEXT NOT NULL,
+                    reasoning_engine_id TEXT NOT NULL,
+                    description TEXT NOT NULL DEFAULT '',
+                    environment TEXT NOT NULL DEFAULT 'staging',
+                    created_at TEXT NOT NULL
                 );
                 """
             )
@@ -377,6 +390,40 @@ class EventStore:
             ).fetchone()
         return BlackboardLink(**dict(row)) if row else None
 
+    def save_registered_agent(self, agent: RegisteredAgent) -> None:
+        """Persist imported agent metadata only (never store credentials or tokens)."""
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO registered_agents (
+                    agent_id, display_name, provider, project_id, location,
+                    reasoning_engine_id, description, environment, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    agent.agent_id,
+                    agent.display_name,
+                    agent.provider,
+                    agent.project_id,
+                    agent.location,
+                    agent.reasoning_engine_id,
+                    agent.description,
+                    agent.environment,
+                    agent.created_at,
+                ),
+            )
+
+    def list_registered_agents(self) -> list[RegisteredAgent]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM registered_agents ORDER BY created_at DESC"
+            ).fetchall()
+        return [RegisteredAgent(**dict(r)) for r in rows]
+
+    def delete_registered_agent(self, agent_id: str) -> None:
+        with self._connect() as conn:
+            conn.execute("DELETE FROM registered_agents WHERE agent_id = ?", (agent_id,))
+
     def verify_run_integrity(self, run_id: str) -> tuple[bool, int | None, str]:
         events = [e.model_dump() for e in self.get_events(run_id)]
         return verify_hash_chain(events)
@@ -386,6 +433,7 @@ class EventStore:
         with self._connect() as conn:
             conn.executescript(
                 """
+                DELETE FROM registered_agents;
                 DELETE FROM blackboard_links;
                 DELETE FROM findings;
                 DELETE FROM assertion_results;

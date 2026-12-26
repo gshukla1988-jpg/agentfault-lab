@@ -84,3 +84,17 @@ class BlackboardLink(BaseModel):
     blackboard_id: str
     status: str
     last_synced_at: str = Field(default_factory=utc_now_iso)
+
+
+class RegisteredAgent(BaseModel):
+    """Imported remote agent metadata (strictly no credentials or secrets)."""
+
+    agent_id: str = Field(default_factory=new_uuid)
+    display_name: str
+    provider: Literal["gcp_vertex"] = "gcp_vertex"
+    project_id: str
+    location: str = "us-central1"
+    reasoning_engine_id: str
+    description: str = ""
+    environment: Literal["staging", "non_prod"] = "staging"
+    created_at: str = Field(default_factory=utc_now_iso)

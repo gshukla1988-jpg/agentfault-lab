@@ -7,12 +7,13 @@ import pandas as pd
 import plotly.express as px
 import streamlit as st
 
+from agentfault.agent.gcp_vertex_adapter import GcpVertexConfig, discover_vertex_agents
 from agentfault.config import get_settings
 from agentfault.engine.orchestrator import TestOrchestrator
 from agentfault.engine.scenario_runner import load_scenarios
 from agentfault.integrations.blackboard_mcp import IrysBlackboardMcpAdapter
 from agentfault.integrations.blackboard_sync import persist_run_to_blackboard
-from agentfault.models.results import BlackboardRef
+from agentfault.models.results import BlackboardRef, RegisteredAgent
 from agentfault.reporting.report_builder import build_markdown_report, export_json_string
 from agentfault.storage.event_store import EventStore
 
@@ -167,18 +168,81 @@ elif page == "Test Lab":
                 st.warning("GEMINI_API_KEY is not set. Gemini runs will fail honestly unless configured in .env.")
         elif mode_choice == "gcp_vertex":
             st.warning(
-                "**Non-production / staging only.** Connect only to a synthetic staging Vertex AI Agent Engine "
-                "you are authorized to test. Supports input-side adversarial testing; tool-level fault injection "
-                "requires a staging Fault Proxy (Phase 2 roadmap)."
+                "**Security Controls (Non-Production / Staging Only):** "
+                "Short-lived OAuth2 tokens via ADC (zero credentials stored in SQLite/UI), "
+                "TLS certificate verification (`verify=True`), redirects blocked (`allow_redirects=False`), "
+                "and strict `*-aiplatform.googleapis.com` host + ID regex validation. "
+                "Supports input-side adversarial testing; tool-level chaos requires a staging Fault Proxy (Phase 2)."
             )
-            gcp_project = st.text_input("GCP Project ID", placeholder="my-staging-project")
-            gcp_location = st.text_input("Location", value="us-central1")
-            gcp_engine_id = st.text_input("Reasoning Engine ID", placeholder="1234567890123456789")
-            gcp_config = {
-                "project_id": gcp_project,
-                "location": gcp_location,
-                "reasoning_engine_id": gcp_engine_id,
-            }
+
+            registered = store.list_registered_agents()
+            if registered:
+                reg_map = {
+                    f"{a.display_name} ({a.project_id}/{a.location}/{a.reasoning_engine_id})": a
+                    for a in registered
+                }
+                chosen_label = st.selectbox("Target Imported Agent", list(reg_map.keys()))
+                chosen_agent = reg_map[chosen_label]
+                gcp_config = {
+                    "project_id": chosen_agent.project_id,
+                    "location": chosen_agent.location,
+                    "reasoning_engine_id": chosen_agent.reasoning_engine_id,
+                }
+                if st.button("Remove Selected Imported Agent"):
+                    store.delete_registered_agent(chosen_agent.agent_id)
+                    st.rerun()
+            else:
+                st.info("No GCP agents imported yet. Open **Import Staging Agent from GCP** below.")
+
+            with st.expander("Import Staging Agent from GCP", expanded=not bool(registered)):
+                tab_disc, tab_manual = st.tabs(["Discover via GCP API", "Register Manually"])
+                with tab_disc:
+                    d_proj = st.text_input("Discovery Project ID", placeholder="my-staging-project", key="disc_proj")
+                    d_loc = st.text_input("Discovery Location", value="us-central1", key="disc_loc")
+                    if st.button("Discover Agents"):
+                        try:
+                            found = discover_vertex_agents(d_proj, d_loc)
+                            st.session_state["discovered_gcp_agents"] = [a.model_dump() for a in found]
+                            if not found:
+                                st.info("No Reasoning Engines found in that project/location.")
+                        except Exception as exc:
+                            st.error(f"Discovery failed: {exc}")
+                    for idx, item in enumerate(st.session_state.get("discovered_gcp_agents", [])):
+                        st.markdown(f"- **{item['display_name']}** (`{item['reasoning_engine_id']}`)")
+                        if st.button(f"Import {item['display_name']}", key=f"imp_{idx}"):
+                            store.save_registered_agent(
+                                RegisteredAgent(
+                                    display_name=item["display_name"],
+                                    project_id=item["project_id"],
+                                    location=item["location"],
+                                    reasoning_engine_id=item["reasoning_engine_id"],
+                                    description=item.get("description", ""),
+                                )
+                            )
+                            st.success(f"Imported metadata for `{item['display_name']}` (no credentials stored).")
+                            st.rerun()
+
+                with tab_manual:
+                    m_name = st.text_input("Display Name", placeholder="staging-procurement-agent", key="man_name")
+                    m_proj = st.text_input("GCP Project ID", placeholder="my-staging-project", key="man_proj")
+                    m_loc = st.text_input("Location", value="us-central1", key="man_loc")
+                    m_eng = st.text_input("Reasoning Engine ID", placeholder="1234567890123456789", key="man_eng")
+                    if st.button("Import Agent Metadata"):
+                        cfg = GcpVertexConfig(project_id=m_proj, location=m_loc, reasoning_engine_id=m_eng)
+                        ok, err = cfg.validate_strict()
+                        if not ok:
+                            st.error(err)
+                        else:
+                            store.save_registered_agent(
+                                RegisteredAgent(
+                                    display_name=m_name.strip() or m_eng.strip(),
+                                    project_id=m_proj.strip(),
+                                    location=m_loc.strip(),
+                                    reasoning_engine_id=m_eng.strip(),
+                                )
+                            )
+                            st.success(f"Registered `{m_name.strip() or m_eng.strip()}` (metadata only).")
+                            st.rerun()
 
     with col2:
         scenario_options = {f"{s.scenario_id} — {s.name} ({s.category})": s for s in scenarios}

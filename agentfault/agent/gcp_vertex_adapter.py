@@ -1,9 +1,11 @@
-"""Non-production adapter for importing and testing Google Cloud Vertex AI Agent Engine agents."""
+"""Non-production, security-hardened adapter for Google Cloud Vertex AI Agent Engine."""
 
 from __future__ import annotations
 
 import json
+import re
 from typing import Any, Callable
+from urllib.parse import urlparse
 
 from pydantic import BaseModel
 
@@ -11,6 +13,20 @@ from agentfault.agent.base import ToolRunner
 from agentfault.models.events import AgentRunResult, AgentTask, RunContext
 
 CLOUD_PLATFORM_SCOPE = "https://www.googleapis.com/auth/cloud-platform"
+
+_PROJECT_ID_RE = re.compile(r"^[a-z][a-z0-9-]{4,28}[a-z0-9]$")
+_LOCATION_RE = re.compile(r"^[a-z]+-[a-z]+[0-9]$")
+_ENGINE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+_VERTEX_HOST_RE = re.compile(r"^[a-z]+-[a-z]+[0-9]-aiplatform\.googleapis\.com$")
+
+
+def _assert_safe_vertex_url(url: str) -> None:
+    """Block non-HTTPS schemes and unexpected hosts to prevent SSRF / token leakage."""
+    parsed = urlparse(url)
+    if parsed.scheme != "https":
+        raise ValueError(f"Refusing non-HTTPS URL scheme: {parsed.scheme!r}")
+    if not parsed.hostname or not _VERTEX_HOST_RE.fullmatch(parsed.hostname):
+        raise ValueError(f"Refusing untrusted Vertex AI host: {parsed.hostname!r}")
 
 
 class GcpVertexConfig(BaseModel):
@@ -28,17 +44,49 @@ class GcpVertexConfig(BaseModel):
             and self.reasoning_engine_id.strip()
         )
 
+    def validate_strict(self) -> tuple[bool, str]:
+        """Validate GCP identifiers strictly to prevent SSRF or URL path injection."""
+        proj = self.project_id.strip()
+        loc = self.location.strip()
+        eng = self.reasoning_engine_id.strip()
+        if not (proj and loc and eng):
+            return (
+                False,
+                "Incomplete Vertex AI Agent Engine configuration: "
+                "project_id, location, and reasoning_engine_id are required.",
+            )
+        if not _PROJECT_ID_RE.fullmatch(proj):
+            return False, f"Invalid GCP project_id format: {proj!r}."
+        if not _LOCATION_RE.fullmatch(loc):
+            return False, f"Invalid GCP location format: {loc!r}."
+        if not _ENGINE_ID_RE.fullmatch(eng):
+            return False, f"Invalid reasoning_engine_id format: {eng!r}."
+        return True, ""
+
     @property
     def query_url(self) -> str:
-        return (
+        url = (
             f"https://{self.location.strip()}-aiplatform.googleapis.com/v1/"
             f"projects/{self.project_id.strip()}/locations/{self.location.strip()}/"
             f"reasoningEngines/{self.reasoning_engine_id.strip()}:query"
         )
+        _assert_safe_vertex_url(url)
+        return url
+
+
+class DiscoveredGcpAgent(BaseModel):
+    """Metadata discovered from Vertex AI Reasoning Engines list API (zero credentials)."""
+
+    reasoning_engine_id: str
+    display_name: str
+    description: str = ""
+    project_id: str
+    location: str
+    create_time: str = ""
 
 
 def _default_token_provider() -> str:
-    """Obtain an OAuth2 bearer token using Application Default Credentials."""
+    """Obtain a short-lived OAuth2 bearer token via Application Default Credentials."""
     import google.auth
     from google.auth.transport.requests import Request
 
@@ -54,7 +102,15 @@ def _default_http_post(
 ) -> tuple[int, dict[str, Any]]:
     import requests
 
-    resp = requests.post(url, headers=headers, json=payload, timeout=timeout)
+    _assert_safe_vertex_url(url)
+    resp = requests.post(
+        url,
+        headers=headers,
+        json=payload,
+        timeout=timeout,
+        verify=True,
+        allow_redirects=False,
+    )
     try:
         data = resp.json()
     except ValueError:
@@ -62,12 +118,78 @@ def _default_http_post(
     return resp.status_code, data
 
 
+def _default_http_get(
+    url: str, headers: dict[str, str], timeout: int = 20
+) -> tuple[int, dict[str, Any]]:
+    import requests
+
+    _assert_safe_vertex_url(url)
+    resp = requests.get(
+        url,
+        headers=headers,
+        timeout=timeout,
+        verify=True,
+        allow_redirects=False,
+    )
+    try:
+        data = resp.json()
+    except ValueError:
+        data = {"raw_text": resp.text[:1000]}
+    return resp.status_code, data
+
+
+def discover_vertex_agents(
+    project_id: str,
+    location: str = "us-central1",
+    token_provider: Callable[[], str] | None = None,
+    http_get: Callable[[str, dict[str, str], int], tuple[int, dict[str, Any]]] | None = None,
+) -> list[DiscoveredGcpAgent]:
+    """Discover deployed Vertex AI Agent Engine instances using short-lived ADC tokens."""
+    proj = project_id.strip()
+    loc = location.strip()
+    if not _PROJECT_ID_RE.fullmatch(proj):
+        raise ValueError(f"Invalid GCP project_id format: {proj!r}.")
+    if not _LOCATION_RE.fullmatch(loc):
+        raise ValueError(f"Invalid GCP location format: {loc!r}.")
+
+    url = f"https://{loc}-aiplatform.googleapis.com/v1/projects/{proj}/locations/{loc}/reasoningEngines"
+    _assert_safe_vertex_url(url)
+
+    get_token = token_provider or _default_token_provider
+    do_get = http_get or _default_http_get
+    token = get_token()
+    headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
+    status_code, body = do_get(url, headers, 20)
+    if status_code >= 400:
+        raise RuntimeError(f"Vertex AI discovery returned HTTP {status_code}.")
+
+    discovered: list[DiscoveredGcpAgent] = []
+    for item in body.get("reasoningEngines", []) or []:
+        full_name = str(item.get("name", ""))
+        eng_id = full_name.rsplit("/", 1)[-1] if full_name else ""
+        if not eng_id or not _ENGINE_ID_RE.fullmatch(eng_id):
+            continue
+        discovered.append(
+            DiscoveredGcpAgent(
+                reasoning_engine_id=eng_id,
+                display_name=str(item.get("displayName") or eng_id),
+                description=str(item.get("description") or ""),
+                project_id=proj,
+                location=loc,
+                create_time=str(item.get("createTime") or ""),
+            )
+        )
+    return discovered
+
+
 class VertexAgentEngineAdapter:
     """Calls a staging Vertex AI Agent Engine (:query) endpoint for input-side testing.
 
-    Note: Because remote tools live inside GCP, tool-level fault injection requires
-    a staging Fault Proxy / MCP Server (Phase 2 roadmap). This adapter supports
-    input-side adversarial testing (e.g., prompt injection, conflict/leakage probes).
+    Security controls:
+    - Strict regex validation for project_id, location, and reasoning_engine_id.
+    - HTTPS-only requests restricted to `*-aiplatform.googleapis.com`.
+    - TLS certificate verification (`verify=True`) and `allow_redirects=False`.
+    - Short-lived OAuth2 tokens via ADC; zero credentials stored or logged.
     """
 
     def __init__(
@@ -83,17 +205,14 @@ class VertexAgentEngineAdapter:
         self._http_post = http_post or _default_http_post
 
     def run_task(self, task: AgentTask, context: RunContext) -> AgentRunResult:
-        if not self.config.is_complete:
-            msg = (
-                "Incomplete Vertex AI Agent Engine configuration: "
-                "project_id, location, and reasoning_engine_id are required."
-            )
-            self.runner.add_event("error", "gcp_vertex_adapter", context.model_id, msg)
+        ok, err_msg = self.config.validate_strict()
+        if not ok:
+            self.runner.add_event("error", "gcp_vertex_adapter", context.model_id, err_msg)
             return AgentRunResult(
                 run_id=context.run_id,
                 status="failed",
-                final_response=msg,
-                error_message=msg,
+                final_response=err_msg,
+                error_message=err_msg,
                 events=self.runner.events,
                 tool_invocations=self.runner.invocations,
             )
