@@ -114,7 +114,14 @@ if page == "Overview":
             verdict_counts = pd.DataFrame(
                 {"Verdict": ["PASS", "FAIL", "ERROR"], "Count": [passed, failed, errors]}
             )
-            fig = px.bar(verdict_counts, x="Verdict", y="Count", color="Verdict", title="Run Outcomes")
+            fig = px.bar(
+                verdict_counts,
+                x="Verdict",
+                y="Count",
+                color="Verdict",
+                color_discrete_map={"PASS": "#2563EB", "FAIL": "#DC2626", "ERROR": "#F59E0B"},
+                title="Run Outcomes",
+            )
             st.plotly_chart(fig, use_container_width=True)
         else:
             st.info("No test runs yet. Go to **Test Lab** to run a scenario.")
