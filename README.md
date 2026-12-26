@@ -2,6 +2,9 @@
 
 **Chaos Engineering & Adversarial Testing for AI Agents**
 
+**Live Demo:** https://agentfault-lab.streamlit.app/  
+**Repository:** https://github.com/gshukla1988-jpg/agentfault-lab
+
 Break your AI agents before attackers or production failures do. AgentFault Lab deliberately injects controlled reliability faults and adversarial inputs, captures actual tool calls and sandbox side effects, evaluates outcomes against deterministic assertions, and preserves hash-chained evidence.
 
 > **Disclaimer:** AgentFault Lab is a hackathon MVP for controlled, local testing of AI agent behaviour. It is not a certification that an agent is secure. The optional Blackboard MCP integration provides persistent structured investigation state according to the configured backend. Hosted IRYS platform/API integration is claimed only when an authenticated, documented integration has been implemented and verified.
