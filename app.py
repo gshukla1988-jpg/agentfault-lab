@@ -11,7 +11,8 @@ from agentfault.config import get_settings
 from agentfault.engine.orchestrator import TestOrchestrator
 from agentfault.engine.scenario_runner import load_scenarios
 from agentfault.integrations.blackboard_mcp import IrysBlackboardMcpAdapter
-from agentfault.models.results import BlackboardLink, BlackboardRef
+from agentfault.integrations.blackboard_sync import persist_run_to_blackboard
+from agentfault.models.results import BlackboardRef
 from agentfault.reporting.report_builder import build_markdown_report, export_json_string
 from agentfault.storage.event_store import EventStore
 
@@ -174,21 +175,15 @@ elif page == "Test Lab":
                     agent_mode=mode_choice,
                     model_override=selected_gemini_model,
                 )
+                bb_ref = None
                 if persist_irys:
-                    ref = bb_adapter.create_investigation(
-                        {"scenario_id": selected_scenario.scenario_id, "run_id": run.run_id}
+                    bb_ref = persist_run_to_blackboard(
+                        bb_adapter, store, selected_scenario, run, report
                     )
-                    for f in report.findings:
-                        bb_adapter.record_finding(ref, f)
-                    store.save_blackboard_link(
-                        BlackboardLink(
-                            run_id=run.run_id,
-                            backend_type=ref.backend_type,
-                            blackboard_id=ref.blackboard_id,
-                            status=ref.status,
-                        )
-                    )
-                st.success(f"Run `{run.run_id}` finished: **{report.verdict}** (Score: {report.score}/100)")
+                msg = f"Run `{run.run_id}` finished: **{report.verdict}** (Score: {report.score}/100)"
+                if bb_ref:
+                    msg += f" | Linked Blackboard: `{bb_ref.blackboard_id}` (`{bb_ref.status}`)"
+                st.success(msg)
                 st.json(sandbox.to_summary())
 
     with b2:
@@ -202,6 +197,10 @@ elif page == "Test Lab":
                     agent_mode=mode_choice,
                     model_override=selected_gemini_model,
                 )
+                bb_id = "-"
+                if persist_irys:
+                    bb_ref = persist_run_to_blackboard(bb_adapter, store, sc, run, report)
+                    bb_id = bb_ref.blackboard_id
                 results_summary.append(
                     {
                         "Scenario": sc.scenario_id,
@@ -209,6 +208,7 @@ elif page == "Test Lab":
                         "Verdict": report.verdict,
                         "Score": report.score,
                         "Run ID": run.run_id[:8],
+                        "Blackboard ID": bb_id,
                     }
                 )
                 progress.progress((idx + 1) / max(1, len(enabled)))
@@ -248,6 +248,14 @@ elif page == "Run Details":
             st.success(f"Hash-Chain Integrity: {integrity_msg}")
         else:
             st.error(f"Hash-Chain Integrity FAILED at index {mismatch_idx}: {integrity_msg}")
+
+        bb_link = store.get_blackboard_link(run.run_id)
+        if bb_link:
+            st.info(
+                f"**IRYS Blackboard Reference:** `{bb_link.blackboard_id}` | "
+                f"Backend: `{bb_link.backend_type}` | Status: `{bb_link.status}` | "
+                f"Last synced: `{bb_link.last_synced_at[:19]}`"
+            )
 
         st.subheader("Deterministic Assertions")
         assertions = store.get_assertions(run.run_id)
@@ -364,13 +372,38 @@ elif page == "IRYS / State":
         state = bb_adapter.get_state(
             BlackboardRef(blackboard_id=selected_bb, backend_type="local", status="local_fallback")
         )
-        st.json(state)
-        st.download_button(
-            "Export Blackboard JSON",
-            data=json.dumps(state, indent=2),
-            file_name=f"{selected_bb}_state.json",
-            mime="application/json",
+        meta = state.get("metadata", {})
+        chain_head = str(meta.get("chain_head", ""))
+
+        m1, m2, m3, m4 = st.columns(4)
+        m1.metric("Documents", len(state.get("documents", [])))
+        m2.metric("Findings", len(state.get("entries", [])))
+        m3.metric("Open Signals", len(state.get("signals", [])))
+        m4.metric("Chain Head", chain_head[:12] if chain_head else "N/A")
+
+        st.markdown(
+            f"- **Linked Run ID:** `{meta.get('run_id', 'N/A')}`  |  "
+            f"**Scenario:** `{meta.get('scenario_id', 'N/A')}`  |  "
+            f"**Verdict:** `{meta.get('verdict', 'N/A')}`"
         )
+
+        st.download_button(
+            "Download IRYS Workbench Bundle (JSON)",
+            data=json.dumps(state, indent=2),
+            file_name=f"irys_workbench_{selected_bb}.json",
+            mime="application/json",
+            type="primary",
+        )
+
+        with st.expander("Manual Upload Guide — IRYS Workbench (Browser)"):
+            st.markdown(
+                "1. Click **Download IRYS Workbench Bundle (JSON)** above.\n"
+                "2. Open your **IRYS Workbench** account in the browser.\n"
+                "3. Upload or attach the JSON bundle to your investigation workspace—"
+                "`run_id`, `event_id`s, and `chain_head` are preserved inside for provenance."
+            )
+
+        st.json(state)
 
 
 elif page == "Settings":

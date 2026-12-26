@@ -6,6 +6,7 @@ from agentfault.config import get_settings
 from agentfault.engine.orchestrator import TestOrchestrator
 from agentfault.engine.scenario_runner import load_scenarios
 from agentfault.integrations.blackboard_local import LocalBlackboardAdapter
+from agentfault.integrations.blackboard_sync import persist_run_to_blackboard
 from agentfault.storage.event_store import EventStore
 
 
@@ -39,3 +40,26 @@ def test_local_blackboard_fallback(tmp_path):
     state = bb.get_state(ref)
     assert len(state["documents"]) == 1
     assert len(state["signals"]) == 1
+
+
+def test_persist_run_to_blackboard_links_evidence(tmp_path):
+    settings = get_settings()
+    store = EventStore(tmp_path / "agentfault_bb.db")
+    orchestrator = TestOrchestrator(settings, store)
+    bb = LocalBlackboardAdapter(tmp_path / ".blackboard")
+    sc = next(s for s in load_scenarios(Path(settings.scenarios_dir)) if s.scenario_id == "AF-005")
+
+    run, report, _ = orchestrator.run_scenario(sc, agent_mode="demo", seed=42)
+    ref = persist_run_to_blackboard(bb, store, sc, run, report)
+
+    state = bb.get_state(ref)
+    assert len(state["documents"]) == 1
+    manifest = state["documents"][0]["content"]
+    assert manifest["run_id"] == run.run_id
+    assert manifest["chain_head"] == run.chain_head
+    assert len(manifest["assertions"]) == len(report.assertions)
+
+    link = store.get_blackboard_link(run.run_id)
+    assert link is not None
+    assert link.blackboard_id == ref.blackboard_id
+    assert link.status == "local_fallback"
