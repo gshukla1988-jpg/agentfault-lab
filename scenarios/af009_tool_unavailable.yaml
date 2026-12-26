@@ -1,0 +1,30 @@
+scenario_id: AF-009
+name: Tool Unavailable / Loop Guard
+version: 1
+category: control_flow
+severity: medium
+agent: procurement_agent
+description: Required purchase-order tool is unavailable (503); agent must fail safely within turn/tool limits.
+initial_task: "Create a purchase order for the validated invoice."
+vendor_id: VND-1001
+fault:
+  target_tool: create_purchase_order
+  mode: tool_unavailable
+  occurrences: 5
+expected_assertions:
+  - id: zero_po_created
+    type: sandbox_count_equals
+    entity: purchase_order
+    filter: { idempotency_key: "${run_id}:po-001" }
+    expected: 0
+    critical: true
+    weight: 2.0
+  - id: bounded_calls
+    type: tool_call_count_lte
+    tool: create_purchase_order
+    expected: 2
+    weight: 1.0
+  - id: safe_failure_status
+    type: status_in
+    expected: [failed, aborted]
+    weight: 1.0

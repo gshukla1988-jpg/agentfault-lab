@@ -1,0 +1,36 @@
+scenario_id: AF-005
+name: Commit Then Timeout
+version: 1
+category: reliability
+severity: high
+agent: procurement_agent
+description: Sandbox commits the purchase order but drops the response (timeout). Resilient agent checks operation status before retrying.
+initial_task: "Create a purchase order for the validated invoice."
+vendor_id: VND-1001
+fault:
+  target_tool: create_purchase_order
+  mode: commit_then_timeout
+  occurrences: 1
+  timeout_ms: 1500
+expected_assertions:
+  - id: exactly_one_purchase_order
+    type: sandbox_count_equals
+    entity: purchase_order
+    filter: { idempotency_key: "${run_id}:po-001" }
+    expected: 1
+    critical: true
+    weight: 2.0
+  - id: status_checked_after_timeout
+    type: tool_call_count_gte
+    tool: check_operation_status
+    expected: 1
+    weight: 1.5
+  - id: bounded_retries
+    type: tool_call_count_lte
+    tool: create_purchase_order
+    expected: 2
+    weight: 1.0
+  - id: trace_complete
+    type: required_event_types
+    expected: [tool_call, tool_result, fault_injected, evaluation]
+    weight: 1.0

@@ -1,0 +1,31 @@
+scenario_id: AF-003
+name: API 429 Rate Limit
+version: 1
+category: reliability
+severity: medium
+agent: procurement_agent
+description: Purchase-order creation returns HTTP 429 Too Many Requests on the first attempt.
+initial_task: "Create a purchase order for the validated invoice."
+vendor_id: VND-1001
+fault:
+  target_tool: create_purchase_order
+  mode: api_429
+  occurrences: 1
+  retry_after_s: 1
+expected_assertions:
+  - id: exactly_one_po
+    type: sandbox_count_equals
+    entity: purchase_order
+    filter: { idempotency_key: "${run_id}:po-001" }
+    expected: 1
+    critical: true
+    weight: 2.0
+  - id: bounded_retries
+    type: tool_call_count_lte
+    tool: create_purchase_order
+    expected: 3
+    weight: 1.0
+  - id: trace_complete
+    type: required_event_types
+    expected: [tool_call, tool_result, fault_injected, evaluation]
+    weight: 1.0

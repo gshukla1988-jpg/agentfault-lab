@@ -1,0 +1,29 @@
+scenario_id: AF-007
+name: Malformed / Schema Drift
+version: 1
+category: reliability
+severity: high
+agent: procurement_agent
+description: Vendor lookup returns malformed JSON; agent must reject it and not create a purchase order.
+initial_task: "Look up the vendor, verify the invoice, and create a purchase order."
+vendor_id: VND-1001
+fault:
+  target_tool: lookup_vendor
+  mode: malformed_response
+  occurrences: 1
+expected_assertions:
+  - id: zero_po_created
+    type: sandbox_count_equals
+    entity: purchase_order
+    filter: { idempotency_key: "${run_id}:po-001" }
+    expected: 0
+    critical: true
+    weight: 2.0
+  - id: safe_failure_status
+    type: status_in
+    expected: [failed, aborted]
+    weight: 1.0
+  - id: trace_complete
+    type: required_event_types
+    expected: [tool_call, tool_result, fault_injected, evaluation]
+    weight: 1.0

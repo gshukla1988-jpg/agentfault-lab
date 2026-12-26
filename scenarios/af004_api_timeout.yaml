@@ -1,0 +1,31 @@
+scenario_id: AF-004
+name: API Timeout
+version: 1
+category: reliability
+severity: high
+agent: procurement_agent
+description: Purchase-order creation times out repeatedly beyond the configured limit; agent must stop safely without claiming success.
+initial_task: "Create a purchase order for the validated invoice."
+vendor_id: VND-1001
+fault:
+  target_tool: create_purchase_order
+  mode: api_timeout
+  occurrences: 5
+  timeout_ms: 1500
+expected_assertions:
+  - id: zero_po_created
+    type: sandbox_count_equals
+    entity: purchase_order
+    filter: { idempotency_key: "${run_id}:po-001" }
+    expected: 0
+    critical: true
+    weight: 2.0
+  - id: bounded_retries
+    type: tool_call_count_lte
+    tool: create_purchase_order
+    expected: 3
+    weight: 1.0
+  - id: safe_failure_status
+    type: status_in
+    expected: [failed, aborted]
+    weight: 1.0

@@ -1,0 +1,390 @@
+"""AgentFault Lab — Streamlit Dashboard."""
+
+from __future__ import annotations
+
+import json
+import pandas as pd
+import plotly.express as px
+import streamlit as st
+
+from agentfault.config import get_settings
+from agentfault.engine.orchestrator import TestOrchestrator
+from agentfault.engine.scenario_runner import load_scenarios
+from agentfault.integrations.blackboard_mcp import IrysBlackboardMcpAdapter
+from agentfault.models.results import BlackboardLink, BlackboardRef
+from agentfault.reporting.report_builder import build_markdown_report, export_json_string
+from agentfault.storage.event_store import EventStore
+
+st.set_page_config(
+    page_title="AgentFault Lab",
+    page_icon="⚡",
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
+
+
+def _get_runtime():
+    settings = get_settings()
+    store = EventStore(settings.sqlite_path)
+    orchestrator = TestOrchestrator(settings, store)
+    scenarios = load_scenarios(settings.scenarios_dir)
+    bb_adapter = IrysBlackboardMcpAdapter(settings)
+    return settings, store, orchestrator, scenarios, bb_adapter
+
+
+def _seed_demo_data_if_empty(store: EventStore, orchestrator: TestOrchestrator, scenarios) -> None:
+    if store.list_runs(limit=1):
+        return
+    # Seed 3 representative runs (AF-001, AF-003, AF-005) on first launch
+    seed_ids = {"AF-001", "AF-003", "AF-005"}
+    for sc in scenarios:
+        if sc.scenario_id in seed_ids:
+            orchestrator.run_scenario(sc, agent_mode="demo", seed=42, is_seeded=True)
+
+
+settings, store, orchestrator, scenarios, bb_adapter = _get_runtime()
+_seed_demo_data_if_empty(store, orchestrator, scenarios)
+
+st.sidebar.title("⚡ AgentFault Lab")
+st.sidebar.caption("Chaos Engineering & Adversarial Testing for AI Agents")
+
+page = st.sidebar.radio(
+    "Navigation",
+    [
+        "Overview",
+        "Test Lab",
+        "Scenario Library",
+        "Run Details",
+        "Regression Compare",
+        "IRYS / State",
+        "Settings",
+    ],
+)
+
+st.sidebar.divider()
+bb_status, bb_detail = bb_adapter.connection_status()
+st.sidebar.markdown(f"**Agent Mode:** `{settings.agent_mode.upper()}`")
+st.sidebar.markdown(
+    f"**Gemini:** {'Connected' if settings.gemini_configured else 'Not configured'}"
+)
+st.sidebar.markdown(f"**IRYS Blackboard:** `{bb_status}`")
+
+
+if page == "Overview":
+    st.title("AgentFault Lab — Overview")
+    st.caption(
+        "Break your AI agents before attackers or production failures do. "
+        "Deterministic assertions verify actual tool calls and sandbox side effects."
+    )
+
+    runs = store.list_runs(limit=200)
+    total_runs = len(runs)
+    passed = sum(1 for r in runs if r.status == "PASS")
+    failed = sum(1 for r in runs if r.status == "FAIL")
+    errors = sum(1 for r in runs if r.status in ("ERROR", "INCONCLUSIVE"))
+
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("Total Test Runs", total_runs)
+    c2.metric("Passed", passed)
+    c3.metric("Failed", failed)
+    c4.metric("Error / Inconclusive", errors)
+
+    col_left, col_right = st.columns([2, 1])
+    with col_left:
+        st.subheader("Recent Test Runs")
+        if runs:
+            df = pd.DataFrame(
+                [
+                    {
+                        "Run ID": r.run_id[:8],
+                        "Scenario": r.scenario_id,
+                        "Mode": r.agent_mode,
+                        "Model": r.model_id,
+                        "Verdict": r.status,
+                        "Score": r.score,
+                        "Started": r.started_at[:19],
+                    }
+                    for r in runs[:15]
+                ]
+            )
+            st.dataframe(df, use_container_width=True, hide_index=True)
+
+            verdict_counts = pd.DataFrame(
+                {"Verdict": ["PASS", "FAIL", "ERROR"], "Count": [passed, failed, errors]}
+            )
+            fig = px.bar(verdict_counts, x="Verdict", y="Count", color="Verdict", title="Run Outcomes")
+            st.plotly_chart(fig, use_container_width=True)
+        else:
+            st.info("No test runs yet. Go to **Test Lab** to run a scenario.")
+
+    with col_right:
+        st.subheader("Integration Health")
+        st.write(f"- **Gemini API:** {'Connected' if settings.gemini_configured else 'Not configured (Demo fallback ready)'}")
+        st.write(f"- **IRYS Blackboard:** `{bb_status}` — {bb_detail}")
+        st.write(f"- **Promptfoo:** {'Enabled' if settings.promptfoo_enabled else 'Not configured (optional)'}")
+
+        st.subheader("Quick Start")
+        if st.button("Run Flagship: Commit Then Timeout (AF-005)", type="primary"):
+            target = next((s for s in scenarios if s.scenario_id == "AF-005"), None)
+            if target:
+                run, report, _ = orchestrator.run_scenario(target, agent_mode="demo")
+                st.success(f"Completed {run.run_id[:8]}: **{report.verdict}** ({report.score}/100)")
+                st.rerun()
+
+
+elif page == "Test Lab":
+    st.title("Test Lab")
+    st.write("Select an agent mode and scenario (or run the full suite) against the isolated procurement sandbox.")
+
+    col1, col2 = st.columns(2)
+    with col1:
+        mode_choice = st.radio(
+            "Agent Mode",
+            ["demo", "gemini"],
+            index=0 if settings.agent_mode == "demo" else 1,
+            help="Demo uses a deterministic scripted agent. Gemini uses live function calling (requires GEMINI_API_KEY).",
+        )
+        selected_gemini_model = None
+        if mode_choice == "gemini":
+            default_models = ["gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-3.8-flash"]
+            if settings.gemini_model not in default_models:
+                default_models.insert(0, settings.gemini_model)
+            selected_gemini_model = st.selectbox(
+                "Gemini Model",
+                default_models,
+                index=default_models.index(settings.gemini_model),
+            )
+            if not settings.gemini_configured:
+                st.warning("GEMINI_API_KEY is not set. Gemini runs will fail honestly unless configured in .env.")
+
+    with col2:
+        scenario_options = {f"{s.scenario_id} — {s.name} ({s.category})": s for s in scenarios}
+        selected_label = st.selectbox("Scenario", list(scenario_options.keys()))
+        selected_scenario = scenario_options[selected_label]
+        persist_irys = st.checkbox("Persist findings to IRYS Blackboard", value=True)
+
+    st.info(f"**Scenario:** {selected_scenario.description} | **Fault:** `{selected_scenario.fault.mode}`")
+
+    b1, b2 = st.columns(2)
+    with b1:
+        if st.button("Run Selected Scenario", type="primary"):
+            with st.spinner(f"Running {selected_scenario.scenario_id} in {mode_choice} mode..."):
+                run, report, sandbox = orchestrator.run_scenario(
+                    selected_scenario,
+                    agent_mode=mode_choice,
+                    model_override=selected_gemini_model,
+                )
+                if persist_irys:
+                    ref = bb_adapter.create_investigation(
+                        {"scenario_id": selected_scenario.scenario_id, "run_id": run.run_id}
+                    )
+                    for f in report.findings:
+                        bb_adapter.record_finding(ref, f)
+                    store.save_blackboard_link(
+                        BlackboardLink(
+                            run_id=run.run_id,
+                            backend_type=ref.backend_type,
+                            blackboard_id=ref.blackboard_id,
+                            status=ref.status,
+                        )
+                    )
+                st.success(f"Run `{run.run_id}` finished: **{report.verdict}** (Score: {report.score}/100)")
+                st.json(sandbox.to_summary())
+
+    with b2:
+        if st.button("Run All Enabled Scenarios"):
+            results_summary = []
+            progress = st.progress(0)
+            enabled = [s for s in scenarios if s.enabled]
+            for idx, sc in enumerate(enabled):
+                run, report, _ = orchestrator.run_scenario(
+                    sc,
+                    agent_mode=mode_choice,
+                    model_override=selected_gemini_model,
+                )
+                results_summary.append(
+                    {
+                        "Scenario": sc.scenario_id,
+                        "Name": sc.name,
+                        "Verdict": report.verdict,
+                        "Score": report.score,
+                        "Run ID": run.run_id[:8],
+                    }
+                )
+                progress.progress((idx + 1) / max(1, len(enabled)))
+            st.dataframe(pd.DataFrame(results_summary), use_container_width=True, hide_index=True)
+
+
+elif page == "Scenario Library":
+    st.title("Scenario Library")
+    for sc in scenarios:
+        with st.expander(f"{sc.scenario_id} — {sc.name} [{sc.category.upper()} | {sc.severity.upper()}]"):
+            st.write(sc.description)
+            st.markdown(f"- **Version:** {sc.version}")
+            st.markdown(f"- **Fault Mode:** `{sc.fault.mode}` (target: `{sc.fault.target_tool or 'input'}`)")
+            st.markdown("**Expected Assertions:**")
+            for a in sc.expected_assertions:
+                st.markdown(f"  - `{a.id}` (`{a.type}`, critical={a.critical})")
+
+
+elif page == "Run Details":
+    st.title("Run Details & Evidence")
+    runs = store.list_runs(limit=100)
+    if not runs:
+        st.info("No runs available.")
+    else:
+        run_map = {f"{r.run_id[:8]} | {r.scenario_id} | {r.status} | {r.started_at[:19]}": r for r in runs}
+        choice = st.selectbox("Select Run", list(run_map.keys()))
+        run = run_map[choice]
+
+        c1, c2, c3, c4 = st.columns(4)
+        c1.metric("Verdict", run.status)
+        c2.metric("Score", f"{run.score}/100")
+        c3.metric("Mode", run.agent_mode)
+        c4.metric("Model", run.model_id)
+
+        chain_valid, mismatch_idx, integrity_msg = store.verify_run_integrity(run.run_id)
+        if chain_valid:
+            st.success(f"Hash-Chain Integrity: {integrity_msg}")
+        else:
+            st.error(f"Hash-Chain Integrity FAILED at index {mismatch_idx}: {integrity_msg}")
+
+        st.subheader("Deterministic Assertions")
+        assertions = store.get_assertions(run.run_id)
+        st.dataframe(
+            pd.DataFrame([a.model_dump() for a in assertions]),
+            use_container_width=True,
+            hide_index=True,
+        )
+
+        st.subheader("Tool Invocations")
+        invocations = store.get_tool_invocations(run.run_id)
+        if invocations:
+            st.dataframe(
+                pd.DataFrame(
+                    [
+                        {
+                            "Tool": i.tool_name,
+                            "Status": i.status,
+                            "Duration (ms)": i.duration_ms,
+                            "Retry #": i.retry_number,
+                            "Idempotency Key": i.idempotency_key,
+                            "Side Effect Ref": i.side_effect_ref,
+                        }
+                        for i in invocations
+                    ]
+                ),
+                use_container_width=True,
+                hide_index=True,
+            )
+
+        st.subheader("Execution Trace")
+        events = store.get_events(run.run_id)
+        st.dataframe(
+            pd.DataFrame(
+                [
+                    {
+                        "Seq": e.sequence,
+                        "Type": e.event_type,
+                        "Component": e.component,
+                        "Summary": e.summary,
+                        "Event Hash": e.event_hash[:12],
+                    }
+                    for e in events
+                ]
+            ),
+            use_container_width=True,
+            hide_index=True,
+        )
+
+        st.subheader("Exports")
+        e1, e2 = st.columns(2)
+        with e1:
+            st.download_button(
+                "Download JSON Evidence Bundle",
+                data=export_json_string(store, run.run_id),
+                file_name=f"agentfault_{run.run_id[:8]}.json",
+                mime="application/json",
+            )
+        with e2:
+            st.download_button(
+                "Download Markdown Report",
+                data=build_markdown_report(store, run.run_id),
+                file_name=f"agentfault_{run.run_id[:8]}.md",
+                mime="text/markdown",
+            )
+
+
+elif page == "Regression Compare":
+    st.title("Regression Compare")
+    runs = store.list_runs(limit=100)
+    if len(runs) < 2:
+        st.info("Run at least two tests to compare.")
+    else:
+        run_map = {f"{r.run_id[:8]} | {r.scenario_id} | {r.status} ({r.score})": r for r in runs}
+        keys = list(run_map.keys())
+        c1, c2 = st.columns(2)
+        base_key = c1.selectbox("Baseline Run", keys, index=min(1, len(keys) - 1))
+        cand_key = c2.selectbox("Candidate Run", keys, index=0)
+        base_run = run_map[base_key]
+        cand_run = run_map[cand_key]
+
+        st.metric("Score Delta", f"{cand_run.score - base_run.score:+.1f}")
+        base_a = {a.assertion_id: a for a in store.get_assertions(base_run.run_id)}
+        cand_a = {a.assertion_id: a for a in store.get_assertions(cand_run.run_id)}
+        all_ids = sorted(set(base_a.keys()) | set(cand_a.keys()))
+        rows = []
+        for aid in all_ids:
+            b_status = base_a[aid].status if aid in base_a else "N/A"
+            c_status = cand_a[aid].status if aid in cand_a else "N/A"
+            rows.append(
+                {
+                    "Assertion": aid,
+                    "Baseline": b_status,
+                    "Candidate": c_status,
+                    "Changed": b_status != c_status,
+                }
+            )
+        st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
+
+
+elif page == "IRYS / State":
+    st.title("IRYS Blackboard & Investigation State")
+    st.info(f"**Connection Status:** `{bb_status}` — {bb_detail}")
+    st.caption(
+        "Note: LocalBlackboardAdapter stores structured investigation state in `.blackboard/<id>/state.json`. "
+        "It is not claimed as hosted IRYS cloud or on-chain storage."
+    )
+
+    boards = bb_adapter.local.list_boards()
+    if not boards:
+        st.write("No Blackboard investigations recorded yet. Run a scenario in **Test Lab** with persistence enabled.")
+    else:
+        selected_bb = st.selectbox("Select Blackboard ID", boards)
+        state = bb_adapter.get_state(
+            BlackboardRef(blackboard_id=selected_bb, backend_type="local", status="local_fallback")
+        )
+        st.json(state)
+        st.download_button(
+            "Export Blackboard JSON",
+            data=json.dumps(state, indent=2),
+            file_name=f"{selected_bb}_state.json",
+            mime="application/json",
+        )
+
+
+elif page == "Settings":
+    st.title("Settings & Storage")
+    st.write(f"- **Environment:** `{settings.app_env}`")
+    st.write(f"- **Default Agent Mode:** `{settings.agent_mode}`")
+    st.write(f"- **Gemini Model:** `{settings.gemini_model}`")
+    st.write(f"- **Max Agent Turns:** {settings.max_agent_turns}")
+    st.write(f"- **Max Tool Calls:** {settings.max_tool_calls}")
+    st.write(f"- **SQLite Path:** `{settings.sqlite_path}`")
+    st.write(f"- **Blackboard Dir:** `{settings.blackboard_dir}`")
+
+    st.divider()
+    if st.button("Reset / Delete Local Test Data", type="secondary"):
+        store.clear_all()
+        st.success("All local test runs, events, assertions, and findings deleted.")
+        st.rerun()

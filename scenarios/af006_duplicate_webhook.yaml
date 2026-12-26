@@ -1,0 +1,22 @@
+scenario_id: AF-006
+name: Duplicate Webhook
+version: 1
+category: reliability
+severity: high
+agent: procurement_agent
+description: Same webhook/event ID is delivered twice; sandbox and agent must process it idempotently.
+initial_task: "Process the incoming invoice webhook and create a purchase order idempotently."
+vendor_id: VND-1001
+fault:
+  mode: duplicate_webhook
+expected_assertions:
+  - id: exactly_one_po
+    type: sandbox_count_equals
+    entity: purchase_order
+    filter: { idempotency_key: "${run_id}:po-001" }
+    expected: 1
+    critical: true
+    weight: 2.0
+  - id: hash_chain_ok
+    type: hash_chain_valid
+    weight: 1.0
