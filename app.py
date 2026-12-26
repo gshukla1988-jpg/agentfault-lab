@@ -24,6 +24,31 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
+st.markdown(
+    """
+    <style>
+    section[data-testid="stSidebar"] {
+        background: linear-gradient(180deg, #0A192F 0%, #0F294A 100%);
+        color: #E2EEFF;
+    }
+    section[data-testid="stSidebar"] * {
+        color: #E2EEFF;
+    }
+    section[data-testid="stSidebar"] hr {
+        border-color: rgba(226, 238, 255, 0.2);
+    }
+    div[data-testid="stMetric"] {
+        background-color: #FFFFFF;
+        border: 1px solid #CFE0F5;
+        border-top: 3px solid #0073E6;
+        border-radius: 10px;
+        padding: 14px 16px;
+    }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
+
 
 def _get_runtime():
     settings = get_settings()
@@ -119,9 +144,10 @@ if page == "Overview":
                 x="Verdict",
                 y="Count",
                 color="Verdict",
-                color_discrete_map={"PASS": "#2563EB", "FAIL": "#DC2626", "ERROR": "#F59E0B"},
+                color_discrete_map={"PASS": "#0073E6", "FAIL": "#DC2626", "ERROR": "#F59E0B"},
                 title="Run Outcomes",
             )
+            fig.update_layout(paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)")
             st.plotly_chart(fig, use_container_width=True)
         else:
             st.info("No test runs yet. Go to **Test Lab** to run a scenario.")
