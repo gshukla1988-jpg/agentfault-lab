@@ -6,12 +6,15 @@ from agentfault.storage.integrity import redact_value, verify_hash_chain
 
 
 def test_secret_redaction():
+    dummy_google_key = "AIza" + "SyDummyKey" + ("0" * 25)
     payload = {
-        "api_key": "AIzaSyDummyKey1234567890123456789012345",
+        "api_key": "dummy-api-key-value",
+        "free_text": f"key={dummy_google_key}",
         "nested": {"token": "secret-token", "note": "Bearer abc.def.ghi"},
     }
     redacted = redact_value(payload)
     assert redacted["api_key"] == "[REDACTED]"
+    assert "[REDACTED_SECRET]" in redacted["free_text"]
     assert redacted["nested"]["token"] == "[REDACTED]"
     assert "[REDACTED_SECRET]" in redacted["nested"]["note"]
 
