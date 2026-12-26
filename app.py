@@ -27,6 +27,12 @@ st.set_page_config(
 st.markdown(
     """
     <style>
+    .stApp {
+        background: linear-gradient(180deg, #E3EFFB 0%, #D4E6F8 100%);
+    }
+    header[data-testid="stHeader"] {
+        background: transparent;
+    }
     section[data-testid="stSidebar"] {
         background: linear-gradient(180deg, #0A192F 0%, #0F294A 100%);
         color: #E2EEFF;
@@ -34,15 +40,23 @@ st.markdown(
     section[data-testid="stSidebar"] * {
         color: #E2EEFF;
     }
+    section[data-testid="stSidebar"] code {
+        background-color: #163A63 !important;
+        color: #7DD3FC !important;
+        border: 1px solid rgba(125, 211, 252, 0.35);
+        border-radius: 5px;
+        padding: 2px 6px;
+    }
     section[data-testid="stSidebar"] hr {
         border-color: rgba(226, 238, 255, 0.2);
     }
     div[data-testid="stMetric"] {
         background-color: #FFFFFF;
-        border: 1px solid #CFE0F5;
+        border: 1px solid #B8D4F0;
         border-top: 3px solid #0073E6;
         border-radius: 10px;
         padding: 14px 16px;
+        box-shadow: 0 2px 8px rgba(10, 25, 47, 0.08);
     }
     </style>
     """,
