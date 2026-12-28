@@ -3,7 +3,8 @@
 **Chaos Engineering & Adversarial Testing for AI Agents**
 
 **Live Demo:** https://agentfault-lab.streamlit.app/  
-**Repository:** https://github.com/gshukla1988-jpg/agentfault-lab
+**Repository:** https://github.com/gshukla1988-jpg/agentfault-lab  
+**Walkthrough Video:** https://youtu.be/kyksv7Pj6dk
 
 Break your AI agents before attackers or production failures do. AgentFault Lab deliberately injects controlled reliability faults and adversarial inputs, captures actual tool calls and sandbox side effects, evaluates outcomes against deterministic assertions, and preserves hash-chained evidence.
 
